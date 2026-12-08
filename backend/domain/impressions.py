@@ -18,14 +18,20 @@ class StampInput(BaseModel):
     slip_ref: Reference
 
 
-def register_die(conn, body):
+def register_die(conn, body, actor: str):
     owner = conn.execute("SELECT role FROM users WHERE username=%s AND active", (body.custodian,)).fetchone()
     if owner is None or owner["role"] not in {"operator", "admin"}:
         raise DomainError(409, "A stamp custodian must be an active filing officer")
-    return conn.execute(
+    row = conn.execute(
         "INSERT INTO stamp_dies (serial,chapter,custodian) VALUES (%s,%s,%s) RETURNING *",
         (body.serial, body.chapter.value, body.custodian),
     ).fetchone()
+    conn.execute(
+        "INSERT INTO stamp_die_custody (serial,custodian,tenure_kind,actor,note) "
+        "VALUES (%s,%s,'registered',%s,'章模登记入库')",
+        (body.serial, body.custodian, actor),
+    )
+    return row
 
 
 def die(conn, serial, *, lock=False):

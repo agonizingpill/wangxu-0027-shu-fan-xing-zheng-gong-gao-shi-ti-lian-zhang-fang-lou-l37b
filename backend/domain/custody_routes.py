@@ -1,24 +1,44 @@
-"""Expose stamp custody and read-back of edition-specific impression slips."""
-from fastapi import APIRouter, Depends
+"""Expose stamp custody, handover history and edition impression slips."""
+from fastapi import APIRouter, Depends, Response
 
 from core.access import allow
 from core.db import transaction
+from domain.custody import HandoverInput, die_readback, handover, list_dies
 from domain.editions import exact_edition
-from domain.impressions import DieInput, StampInput, die, impress, register_die, retire
+from domain.impressions import DieInput, StampInput, impress, register_die, retire
 
 router = APIRouter(tags=["Physical impressions"])
 
 
 @router.post("/dies", status_code=201)
-def add_die(body: DieInput, _actor=Depends(allow("admin"))):
+def add_die(body: DieInput, actor=Depends(allow("admin"))):
     with transaction() as conn:
-        return register_die(conn, body)
+        return register_die(conn, body, actor["username"])
+
+
+@router.get("/dies")
+def roster(_actor=Depends(allow())):
+    with transaction() as conn:
+        return {"dies": list_dies(conn)}
 
 
 @router.get("/dies/{serial}")
 def lookup(serial: str, _actor=Depends(allow())):
     with transaction() as conn:
-        return die(conn, serial)
+        return die_readback(conn, serial)
+
+
+@router.post("/dies/{serial}/handover")
+def handover_die(
+    serial: str,
+    body: HandoverInput,
+    response: Response,
+    actor=Depends(allow("admin")),
+):
+    with transaction() as conn:
+        payload, created = handover(conn, serial, body, actor["username"])
+    response.status_code = 201 if created else 200
+    return payload
 
 
 @router.post("/dies/{serial}/retire")

@@ -32,6 +32,26 @@ curl -fsS http://localhost:18606/health
 
 稀疏标签用 MultiLabelBinarizer 编码，按 Jaccard 相似度排序，取最多五份正相似历史链路，并以相似度作为各责任章共现权重。登记章和每稿的显式章永远必收，模型补充支持度不低于 0.55 的责任章。少于两个正相似样本不生成建议。快照摘要和近邻留存。标签枚举和章枚举定义在 `terms.py` 及迁移中的数组载体。业务状态以当前稿次、章印和封套是否存在推导。
 
+## 印章交接与保管履历
+
+无障碍章保管人临时离岗时，公告已盖的章照算、不得重盖，剩余必收章只能由接手人凭本人保管身份从盖章登记入口 `POST /notices/{code}/editions/{edition}/impressions` 补盖；服务端逐枚核对 `stamp_dies.custodian` 与盖章人，非现任保管人一律 403。交接由复核员通过交接台账入口登记（`admin`），支持两种情形，均写入可查保管履历：
+
+- **转交（同一在册章模换保管人）**：`POST /dies/{serial}/handover`，体如 `{"handover_ref":"HO-...","custodian":"li-a","mode":"transfer"}`。原在任履历闭合，`stamp_dies.custodian` 切换为接手人，并新增一条 `handover` 任期。
+- **换号（启用柜内备用同科章模）**：同一入口传 `"mode":"replace"` 与 `"new_serial":"DIE-SW-A2"`。事务内先将原同科章模置 `retired_at`（部分唯一索引保证每科至多一枚在册有效章模），再把备用章模登记到接手人名下，并新增 `replacement` 任期；交接台账同时记录 `from_serial → to_serial` 与双方保管人。
+
+`handover_ref` 是交接的自然幂等键（迁移 `050_stamp_custody_handover.sql` 的 `stamp_custody_handovers` 唯一约束）。同一份交接（相同引用与参数）重试返回首次结果且 `replayed=true`（HTTP 200），**不会新增第二枚在册章模、台账行或任期行**；同一引用携带不同参数返回 409。每枚章模的回读 `GET /dies/{serial}` 在原章模字段外返回 `custodians`（历任保管人用户名序列）与 `custody_history`（每任保管人、任期类型、交接引用、经办人、起止时间）；`GET /dies` 列出柜内全部章模及其履历。交接后离岗账号可由管理员停用（`users.active=false`），其既有 JWT 与重新登录立即失效（401）；仅保管权变更时，旧保管人再盖仍由章印校验拒绝（403）。
+
+封套 `POST /notices/{code}/rehearsal` 的 `stamp_manifest` 逐章保存 `chapter、serial（章模号）、slip_ref、impressed_by（盖章人）`，`GET /notices/{code}/rehearsal` 与观察员只读清单均可据此逐章比对；任一必收章缺凭条或计划非最新时核发返回 409。
+
+交接能力的领域规则与 HTTP 前置约束由 `backend/tests/test_custody_handover.py` 覆盖（基于真实 PostgreSQL，连接取 `DATABASE_URL`，默认 `postgresql://wangxu@/wangxu_test?host=/tmp&port=18106`）：
+
+```bash
+cd backend
+DATABASE_URL='postgresql://wangxu@/wangxu_test?host=/tmp&port=18106' \
+  PROJECT_ID=wangxu-test JWT_SECRET=local-demo-change-this-jwt-key-at-deployment \
+  REDIS_URL=redis://127.0.0.1:6379/0 python -m pytest tests/ -q
+```
+
 ## 目录结构
 
 ```text
@@ -49,11 +69,14 @@ curl -fsS http://localhost:18606/health
 │   │   ├── editions.py      管理演练文稿及修订版
 │   │   ├── chain_model.py   根据历史公告标签建议需要联签的科室印章
 │   │   ├── impressions.py   登记实物章印及保管证据
+│   │   ├── custody.py       保管交接台账、转交/换号幂等与历任保管人履历
 │   │   ├── dispatch.py      生成可逐章追溯的演练封套及回执
 │   │   ├── tasks.py         为 worker 注册本项目的异步任务
 │   │   └── seed.py          准备业务演示数据
-│   ├── migrations/          按编号执行的 PostgreSQL 迁移，覆盖公告版本、用章历史、印章交接和模拟发件
-│   │   └── 001_core.sql     创建账号、审计事件和任务队列表
+│   ├── migrations/          按编号执行的 PostgreSQL 迁移，覆盖公告版本、用章历史、印章交接、交接履历和模拟发件
+│   │   ├── 001_core.sql     创建账号、审计事件和任务队列表
+│   │   └── 050_stamp_custody_handover.sql  交接台账与章模历任保管人任期
+│   ├── tests/              交接、幂等、越权与封套清单的 PostgreSQL 集成测试
 │   └── scripts/             演示环境初始化命令
 │       └── seed_demo.py     初始化演示账号并导入业务样例
 ├── gateway/                 Nginx 网关配置
